@@ -1,375 +1,241 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
-import { Settings } from 'lucide-react'
-import {
-  SettingsDialog,
-  ChatMessage,
-  LoadingIndicator,
-  ChatInput,
-  Sidebar,
-  WelcomeScreen,
-  TopBanner
-} from '../components'
-import { useConversations, useAppState, store, actions } from '../store'
-import { genAIResponse, type Message } from '../utils'
 
 function Home() {
-  const {
-    conversations,
-    currentConversationId,
-    currentConversation,
-    setCurrentConversationId,
-    createNewConversation,
-    updateConversationTitle,
-    deleteConversation,
-    addMessage,
-  } = useConversations()
-  
-  const { isLoading, setLoading, getActivePrompt } = useAppState()
-
-  // Memoize messages to prevent unnecessary re-renders
-  const messages = useMemo(() => currentConversation?.messages || [], [currentConversation]);
-
-  // Local state
-  const [input, setInput] = useState('')
-  const [editingChatId, setEditingChatId] = useState<string | null>(null)
-  const [editingTitle, setEditingTitle] = useState('')
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
-  const messagesContainerRef = useRef<HTMLDivElement>(null)
-  const [pendingMessage, setPendingMessage] = useState<Message | null>(null)
-  const [error, setError] = useState<string | null>(null);
-
-  const scrollToBottom = useCallback((smooth: boolean = false) => {
-    if (messagesContainerRef.current) {
-      messagesContainerRef.current.scrollTo({
-        top: messagesContainerRef.current.scrollHeight,
-        behavior: smooth ? 'smooth' : 'auto'
-      })
-    }
-  }, []);
-
-  // Scroll to bottom when messages change or loading state changes
-  useEffect(() => {
-    scrollToBottom(false)
-  }, [messages, scrollToBottom])
-
-  // Smooth scroll during streaming
-  useEffect(() => {
-    if (pendingMessage && isLoading) {
-      scrollToBottom(true)
-    }
-  }, [pendingMessage, isLoading, scrollToBottom])
-
-  const createTitleFromInput = useCallback((text: string) => {
-    const words = text.trim().split(/\s+/)
-    const firstThreeWords = words.slice(0, 3).join(' ')
-    return firstThreeWords + (words.length > 3 ? '...' : '')
-  }, []);
-
-  // Helper function to process AI response
-  const processAIResponse = useCallback(async (conversationId: string, userMessage: Message) => {
-    try {
-      // Get active prompt
-      const activePrompt = getActivePrompt(store.state)
-      let systemPrompt
-      if (activePrompt) {
-        systemPrompt = {
-          value: activePrompt.content,
-          enabled: true,
-        }
-      }
-
-      // Get AI response
-      const response = await genAIResponse({
-        data: {
-          messages: [...messages, userMessage],
-          systemPrompt,
-        },
-      })
-
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new Error('No reader found in response')
-      }
-
-      const decoder = new TextDecoder()
-
-      let done = false
-      let newMessage = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant' as const,
-        content: '',
-      }
-      let buffer = '' // Buffer to accumulate partial JSON chunks
-      let pendingTextQueue: string[] = [] // Queue of text chunks to render
-      let isRendering = false
-
-      // Smooth character-by-character rendering with adaptive speed
-      const renderTextSmoothly = async () => {
-        if (isRendering) return
-        isRendering = true
-
-        while (pendingTextQueue.length > 0) {
-          const chunk = pendingTextQueue.shift()!
-
-          // Adaptive rendering: faster for code blocks, smoother for regular text
-          const isCodeBlock = newMessage.content.includes('```') &&
-                             newMessage.content.split('```').length % 2 === 0
-
-          // Characters per frame and delay based on content type
-          const charsPerFrame = isCodeBlock ? 5 : 2 // Faster for code
-          const delay = isCodeBlock ? 2 : 5 // Shorter delay for code
-
-          for (let i = 0; i < chunk.length; i += charsPerFrame) {
-            const slice = chunk.slice(i, i + charsPerFrame)
-            newMessage = {
-              ...newMessage,
-              content: newMessage.content + slice,
-            }
-            setPendingMessage({ ...newMessage })
-
-            // Dynamic delay for natural typing rhythm
-            // ~200-400 chars per second for text, ~500 chars per second for code
-            await new Promise(resolve => setTimeout(resolve, delay))
-          }
-        }
-
-        isRendering = false
-      }
-
-      const scheduleUIUpdate = (text: string) => {
-        pendingTextQueue.push(text)
-        renderTextSmoothly()
-      }
-
-      while (!done) {
-        const out = await reader.read()
-        done = out.done
-        if (!done && out.value) {
-          // Decode the chunk and add to buffer
-          buffer += decoder.decode(out.value, { stream: true })
-
-          // Split by newlines to get complete JSON objects
-          const lines = buffer.split('\n')
-
-          // Keep the last incomplete line in the buffer
-          buffer = lines.pop() || ''
-
-          // Process each complete line
-          for (const line of lines) {
-            if (line.trim()) {
-              try {
-                const json = JSON.parse(line)
-                if (json.type === 'content_block_delta' && json.delta?.text) {
-                  scheduleUIUpdate(json.delta.text)
-                }
-              } catch (e) {
-                console.error('Error parsing streaming response:', e, 'Line:', line)
-              }
-            }
-          }
-        }
-      }
-
-      // Wait for any remaining text to finish rendering
-      while (pendingTextQueue.length > 0 || isRendering) {
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-
-      setPendingMessage(null)
-      if (newMessage.content.trim()) {
-        // Add AI message to Convex
-        console.log('Adding AI response to conversation:', conversationId)
-        await addMessage(conversationId, newMessage)
-      }
-    } catch (error) {
-      console.error('Error in AI response:', error)
-      // Add an error message to the conversation
-      const errorMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant' as const,
-        content: 'Sorry, I encountered an error generating a response. Please set the required API keys in your environment variables.',
-      }
-      await addMessage(conversationId, errorMessage)
-    }
-  }, [messages, getActivePrompt, addMessage]);
-
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!input.trim() || isLoading) return
-
-    const currentInput = input
-    setInput('') // Clear input early for better UX
-    setLoading(true)
-    setError(null)
-    
-    const conversationTitle = createTitleFromInput(currentInput)
-
-    try {
-      // Create the user message object
-      const userMessage: Message = {
-        id: Date.now().toString(),
-        role: 'user' as const,
-        content: currentInput.trim(),
-      }
-      
-      let conversationId = currentConversationId
-
-      // If no current conversation, create one in Convex first
-      if (!conversationId) {
-        try {
-          console.log('Creating new Convex conversation with title:', conversationTitle)
-          // Create a new conversation with our title
-          const convexId = await createNewConversation(conversationTitle)
-          
-          if (convexId) {
-            console.log('Successfully created Convex conversation with ID:', convexId)
-            conversationId = convexId
-            
-            // Add user message directly to Convex
-            console.log('Adding user message to Convex conversation:', userMessage.content)
-            await addMessage(conversationId, userMessage)
-          } else {
-            console.warn('Failed to create Convex conversation, falling back to local')
-            // Fallback to local storage if Convex creation failed
-            const tempId = Date.now().toString()
-            const tempConversation = {
-              id: tempId,
-              title: conversationTitle,
-              messages: [],
-            }
-            
-            actions.addConversation(tempConversation)
-            conversationId = tempId
-            
-            // Add user message to local state
-            actions.addMessage(conversationId, userMessage)
-          }
-        } catch (error) {
-          console.error('Error creating conversation:', error)
-          throw new Error('Failed to create conversation')
-        }
-      } else {
-        // We already have a conversation ID, add message directly to Convex
-        console.log('Adding user message to existing conversation:', conversationId)
-        await addMessage(conversationId, userMessage)
-      }
-      
-      // Process with AI after message is stored
-      await processAIResponse(conversationId, userMessage)
-      
-    } catch (error) {
-      console.error('Error:', error)
-      const errorMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant' as const,
-        content: 'Sorry, I encountered an error processing your request.',
-      }
-      if (currentConversationId) {
-        await addMessage(currentConversationId, errorMessage)
-      }
-      else {
-        if (error instanceof Error) {
-          setError(error.message)
-        } else {
-          setError('An unknown error occurred.')
-        }
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [input, isLoading, createTitleFromInput, currentConversationId, createNewConversation, addMessage, processAIResponse, setLoading]);
-
-  const handleNewChat = useCallback(() => {
-    createNewConversation()
-  }, [createNewConversation]);
-
-  const handleDeleteChat = useCallback(async (id: string) => {
-    await deleteConversation(id)
-  }, [deleteConversation]);
-
-  const handleUpdateChatTitle = useCallback(async (id: string, title: string) => {
-    await updateConversationTitle(id, title)
-    setEditingChatId(null)
-    setEditingTitle('')
-  }, [updateConversationTitle]);
-
   return (
-    <div className="relative flex h-screen bg-gray-900">
-      {/* Settings Button */}
-      <div className="absolute z-50 top-5 right-5">
-        <button
-          onClick={() => setIsSettingsOpen(true)}
-          className="flex items-center justify-center w-10 h-10 text-white transition-opacity rounded-full bg-gradient-to-r from-orange-500 to-red-600 hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-orange-500"
-        >
-          <Settings className="w-5 h-5" />
-        </button>
-      </div>
+    <div className="min-h-screen bg-obsidian text-white">
+      <div className="hero-grid absolute inset-0 -z-10 opacity-80" aria-hidden="true" />
+      <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-6 py-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-electric text-obsidian font-semibold">
+            IA
+          </div>
+          <div>
+            <p className="text-xs uppercase tracking-[0.3em] text-white/60">Laboratorio</p>
+            <p className="font-display text-lg">IA DZ</p>
+          </div>
+        </div>
+        <nav className="hidden items-center gap-6 text-sm text-white/70 md:flex">
+          <a className="hover:text-white transition" href="#soluciones">Soluciones</a>
+          <a className="hover:text-white transition" href="#flujo">Flujo IA</a>
+          <a className="hover:text-white transition" href="#impacto">Impacto</a>
+          <a className="rounded-full border border-white/20 px-4 py-2 text-white hover:border-white/60 transition" href="#contacto">
+            Hablar con IA DZ
+          </a>
+        </nav>
+      </header>
 
-      {/* Sidebar */}
-      <Sidebar 
-        conversations={conversations}
-        currentConversationId={currentConversationId}
-        handleNewChat={handleNewChat}
-        setCurrentConversationId={setCurrentConversationId}
-        handleDeleteChat={handleDeleteChat}
-        editingChatId={editingChatId}
-        setEditingChatId={setEditingChatId}
-        editingTitle={editingTitle}
-        setEditingTitle={setEditingTitle}
-        handleUpdateChatTitle={handleUpdateChatTitle}
-      />
-
-      {/* Main Content */}
-      <div className="flex flex-col flex-1">
-        <TopBanner />
-        {error && (
-          <p className="w-full max-w-3xl p-4 mx-auto font-bold text-orange-500">{error}</p>
-        )}
-        {currentConversationId ? (
-          <>
-            {/* Messages */}
-            <div
-              ref={messagesContainerRef}
-              className="flex-1 pb-24 overflow-y-auto messages-container"
-            >
-              <div className="w-full max-w-3xl px-4 mx-auto">
-                {[...messages, pendingMessage]
-                  .filter((message): message is Message => message !== null)
-                  .map((message) => (
-                    <ChatMessage
-                      key={message.id}
-                      message={message}
-                      isStreaming={message === pendingMessage && isLoading}
-                    />
-                  ))}
-                {isLoading && <LoadingIndicator />}
+      <main>
+        <section className="mx-auto flex w-full max-w-6xl flex-col gap-12 px-6 pb-20 pt-8 md:flex-row md:items-center">
+          <div className="flex-1">
+            <p className="tag-inline">IA aplicada a negocios reales</p>
+            <h1 className="font-display text-4xl leading-tight sm:text-5xl lg:text-6xl">
+              IA DZ crea inteligencia artificial que se siente humana y acelera decisiones.
+            </h1>
+            <p className="mt-6 text-lg text-white/70">
+              Desde copilotos internos hasta automatizacion de procesos, el estudio disena modelos, flujos y
+              experiencias que convierten datos en accion. Sin humo, solo impacto medible.
+            </p>
+            <div className="mt-8 flex flex-wrap gap-4">
+              <a
+                className="rounded-full bg-electric px-6 py-3 text-sm font-semibold text-obsidian transition hover:translate-y-[-2px]"
+                href="#contacto"
+              >
+                Agendar demo
+              </a>
+              <a
+                className="rounded-full border border-white/20 px-6 py-3 text-sm font-semibold text-white transition hover:border-white/60"
+                href="#soluciones"
+              >
+                Ver soluciones
+              </a>
+            </div>
+            <div className="mt-10 grid grid-cols-2 gap-6 text-sm text-white/70 sm:grid-cols-3">
+              <div>
+                <p className="text-2xl font-semibold text-white">48h</p>
+                <p>Prototipo funcional</p>
+              </div>
+              <div>
+                <p className="text-2xl font-semibold text-white">12x</p>
+                <p>Velocidad operacional</p>
+              </div>
+              <div>
+                <p className="text-2xl font-semibold text-white">99%</p>
+                <p>Calidad de respuestas</p>
               </div>
             </div>
+          </div>
 
-            {/* Input */}
-            <ChatInput 
-              input={input}
-              setInput={setInput}
-              handleSubmit={handleSubmit}
-              isLoading={isLoading}
-            />
-          </>
-        ) : (
-          <WelcomeScreen 
-            input={input}
-            setInput={setInput}
-            handleSubmit={handleSubmit}
-            isLoading={isLoading}
-          />
-        )}
-      </div>
+          <div className="flex-1">
+            <div className="glass-panel">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-xs uppercase tracking-[0.3em] text-white/50">Panel vivo</p>
+                  <p className="font-display text-2xl">Central IA DZ</p>
+                </div>
+                <span className="rounded-full bg-white/10 px-3 py-1 text-xs text-white/70">En tiempo real</span>
+              </div>
+              <div className="mt-8 space-y-6 text-sm text-white/70">
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                  <p className="text-white/90">Prediccion de demanda</p>
+                  <p className="mt-2">
+                    Modelo entrenado con estacionalidad local. Ajuste sugerido: +18% inventario premium.
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                  <p className="text-white/90">Asistente operativo</p>
+                  <p className="mt-2">
+                    14 agentes especializados resolvieron 322 tickets en 24h sin escalar.
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                  <p className="text-white/90">Radar de riesgo</p>
+                  <p className="mt-2">
+                    Alertas activas: 3. Recomendacion inmediata: renegociar proveedores criticos.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
-      {/* Settings Dialog */}
-      <SettingsDialog
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+        <section id="soluciones" className="mx-auto w-full max-w-6xl px-6 pb-20">
+          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div>
+              <p className="tag-inline">Soluciones IA DZ</p>
+              <h2 className="font-display text-3xl sm:text-4xl">Tecnologia aplicada, no promesas</h2>
+            </div>
+            <p className="max-w-xl text-sm text-white/60">
+              IA DZ integra estrategia, datos y diseno para construir soluciones que se sienten naturales y
+              entregan resultados desde la primera semana.
+            </p>
+          </div>
+          <div className="mt-10 grid gap-6 md:grid-cols-3">
+            {[
+              {
+                title: 'Copilotos inteligentes',
+                desc: 'Asistentes entrenados con tu conocimiento interno que guian equipos y automatizan decisiones.'
+              },
+              {
+                title: 'Automatizacion creativa',
+                desc: 'Flujos generativos para marketing, ventas y operaciones que escalan contenido sin perder tono.'
+              },
+              {
+                title: 'Analitica predictiva',
+                desc: 'Modelos que anticipan demanda, riesgo y oportunidad con dashboards listos para accion.'
+              }
+            ].map((item) => (
+              <div key={item.title} className="feature-card">
+                <h3 className="font-display text-xl">{item.title}</h3>
+                <p className="mt-3 text-sm text-white/70">{item.desc}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section id="flujo" className="mx-auto w-full max-w-6xl px-6 pb-20">
+          <div className="glass-panel">
+            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+              <div>
+                <p className="tag-inline">Flujo IA DZ</p>
+                <h2 className="font-display text-3xl sm:text-4xl">De la idea a la ejecucion en semanas</h2>
+              </div>
+              <p className="max-w-xl text-sm text-white/60">
+                Un proceso agil que combina workshops, prototipos rapidos y puesta en produccion con seguridad.
+              </p>
+            </div>
+            <div className="mt-10 grid gap-6 md:grid-cols-4">
+              {[
+                { step: '01', title: 'Diagnostico', desc: 'Mapeo de procesos y oportunidades con impacto directo.' },
+                { step: '02', title: 'Prototipo', desc: 'Experiencias funcionales y validacion con usuarios reales.' },
+                { step: '03', title: 'Entrenamiento', desc: 'Modelos ajustados con datos propios y governance.' },
+                { step: '04', title: 'Despliegue', desc: 'Entrega segura, monitoreo y optimizacion continua.' }
+              ].map((item) => (
+                <div key={item.step} className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                  <p className="text-xs text-white/50">{item.step}</p>
+                  <h3 className="font-display text-lg">{item.title}</h3>
+                  <p className="mt-2 text-sm text-white/70">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="impacto" className="mx-auto w-full max-w-6xl px-6 pb-20">
+          <div className="grid gap-10 md:grid-cols-[1.2fr_0.8fr]">
+            <div>
+              <p className="tag-inline">Impacto medible</p>
+              <h2 className="font-display text-3xl sm:text-4xl">IA DZ eleva la performance de equipos completos</h2>
+              <p className="mt-4 text-sm text-white/70">
+                Cada implementacion se acompana con metricas claras: productividad, ahorro y calidad. El objetivo
+                es que la inteligencia artificial se convierta en una ventaja competitiva sostenible.
+              </p>
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                {[
+                  'Reduccion de tiempos en operaciones criticas.',
+                  'Respuesta en tiempo real para decisiones de negocio.',
+                  'Personalizacion a escala para clientes y equipos.',
+                  'Cumplimiento y seguridad integrados desde el inicio.'
+                ].map((item) => (
+                  <div key={item} className="rounded-2xl border border-white/10 bg-white/5 p-4 text-sm text-white/70">
+                    {item}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-3xl border border-white/10 bg-gradient-to-br from-electric/20 via-white/10 to-transparent p-8">
+              <p className="text-xs uppercase tracking-[0.3em] text-white/50">Benchmarks</p>
+              <div className="mt-6 space-y-6">
+                {[
+                  { label: 'Ahorro anual', value: '$420K' },
+                  { label: 'Tiempo de respuesta', value: '-62%' },
+                  { label: 'Satisfaccion equipo', value: '9.3/10' }
+                ].map((item) => (
+                  <div key={item.label} className="flex items-center justify-between border-b border-white/10 pb-4">
+                    <p className="text-sm text-white/60">{item.label}</p>
+                    <p className="font-display text-2xl">{item.value}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="contacto" className="mx-auto w-full max-w-6xl px-6 pb-24">
+          <div className="cta-panel">
+            <div>
+              <p className="tag-inline">Hablemos</p>
+              <h2 className="font-display text-3xl sm:text-4xl">
+                IA DZ esta lista para construir tu siguiente salto con inteligencia artificial.
+              </h2>
+              <p className="mt-4 text-sm text-white/70">
+                Agenda una sesion de descubrimiento y recibe un roadmap personalizado en 72 horas.
+              </p>
+            </div>
+            <div className="mt-6 flex flex-wrap gap-4">
+              <button className="rounded-full bg-white px-6 py-3 text-sm font-semibold text-obsidian transition hover:translate-y-[-2px]">
+                Agendar ahora
+              </button>
+              <button className="rounded-full border border-white/30 px-6 py-3 text-sm font-semibold text-white transition hover:border-white">
+                Descargar dossier
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-white/10 px-6 py-10 text-sm text-white/50">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 md:flex-row md:items-center md:justify-between">
+          <div>
+            <p className="font-display text-lg text-white">IA DZ</p>
+            <p>Estudio de inteligencia artificial aplicada.</p>
+          </div>
+          <div className="flex flex-wrap gap-4 text-white/60">
+            <span>CDMX - LATAM</span>
+            <span>hello@iadz.ai</span>
+            <span>+52 55 0000 0000</span>
+          </div>
+        </div>
+      </footer>
     </div>
   )
 }
