@@ -2,7 +2,7 @@
 
 ![TanStack Starter Preview](tanstack-starter-preview.jpg)
 
-A modern chat template built with TanStack Router and Claude AI integration features a clean and responsive interface.
+A modern chat template built with TanStack Router and ChatGPT integration features a clean and responsive interface.
 
 **⚡ View demo:** [https://tanstack-starter.netlify.app/](https://tanstack-starter.netlify.app/)
 
@@ -30,10 +30,9 @@ A modern chat template built with TanStack Router and Claude AI integration feat
 - [Styling](#styling)
 - [Error Monitoring](#error-monitoring)
 - [Environment Configuration](#environment-configuration)
-  - [Anthropic API Key](#anthropic-api-key)
+  - [OpenAI API Key](#openai-api-key)
     - [For Local Development](#for-local-development)
-    - [For Netlify Deployment with AI Gateway](#for-netlify-deployment-with-ai-gateway)
-    - [Using Your Own Anthropic API Key in Production](#using-your-own-anthropic-api-key-in-production)
+    - [Using Your Own OpenAI API Key in Production](#using-your-own-openai-api-key-in-production)
   - [Convex Configuration (Optional)](#convex-configuration-optional)
 - [Routing](#routing)
   - [Adding A Route](#adding-a-route)
@@ -54,7 +53,7 @@ Clicking this button will create a new repo for you that looks exactly like this
 ## Features
 
 ### AI Capabilities
-- 🤖 Powered by Claude 3.5 Sonnet 
+- 🤖 Powered by ChatGPT via the OpenAI API
 - 📝 Rich markdown formatting with syntax highlighting
 - 🎯 Customizable system prompts for tailored AI behavior
 - 🔄 Real-time message updates and streaming responses
@@ -73,14 +72,14 @@ Clicking this button will create a new repo for you that looks exactly like this
 - **State Management**: TanStack Store v0.8+
 - **Database**: Convex (optional)
 - **Styling**: Tailwind CSS 4
-- **AI Integration**: Anthropic's Claude API (Claude Sonnet 4.5)
+- **AI Integration**: OpenAI API (ChatGPT)
 - **Build Tool**: Vite 7
 
 ### Prerequisites
 
 - [Node.js](https://nodejs.org/) v22.12.0+ (recommended) or v20.9+ (minimum)
 - (optional) [nvm](https://github.com/nvm-sh/nvm) for Node version management
-- [Anthropic Claude API](https://www.anthropic.com/api)
+- [OpenAI API](https://platform.openai.com/docs)
 - (optional) [Convex Account](https://dashboard.convex.dev/signup) for database storage
 
 > **Note**: TanStack Start v1.157+ is optimized for Node.js v22.12.0+. While it works on v20.9+, upgrading to v22.12.0+ is recommended for the best experience.
@@ -142,7 +141,7 @@ Follow these steps to set up and run the project locally:
    ```
    
    Then edit the `.env` file with your credentials:
-   - Required: Add your Anthropic API key (`ANTHROPIC_API_KEY`)
+   - Required: Add your OpenAI API key (`OPENAI_API_KEY`)
    - Optional: Add Convex URL if using database features (`VITE_CONVEX_URL`)
    - Optional: Add Sentry credentials for error monitoring (`VITE_SENTRY_DSN`, `SENTRY_AUTH_TOKEN`)
 
@@ -192,7 +191,7 @@ You can also use [Netlify Dev](https://www.netlify.com/products/dev/) to run you
 
   The project works with Node.js v20.9+, but upgrading to v22.12.0+ is recommended for optimal performance and compatibility.
 
-- **API Key Issues**: If you encounter errors related to the Anthropic API, verify that your API key is correctly set in the `.env` file and that you have sufficient credits in your Anthropic account.
+- **API Key Issues**: If you encounter errors related to the OpenAI API, verify that your API key is correctly set in the `.env` file and that you have sufficient credits in your OpenAI account.
 
 - **Port Conflicts**: If port 3000 is already in use, the development server will automatically try to use the next available port. Check your terminal output for the correct URL.
 
@@ -240,44 +239,31 @@ If the Sentry environment variables are not defined, the application will run wi
 
 **Important**: Never commit your `.env` file to version control as it contains sensitive information. The `.env` file is already included in the project's `.gitignore` file to prevent accidental commits.
 
-### Anthropic API Key
+### OpenAI API Key
 
-You can generate and manage your Anthropic API keys through the [Anthropic Console](https://console.anthropic.com/login).
+You can generate and manage your OpenAI API keys through the [OpenAI platform](https://platform.openai.com/account/api-keys).
 
 #### For Local Development
 ```
 # .env file
-ANTHROPIC_API_KEY=your_anthropic_api_key
+OPENAI_API_KEY=your_openai_api_key
+OPENAI_MODEL=gpt-5
 ```
 
-**Important:** Use `ANTHROPIC_API_KEY` (without the `VITE_` prefix) to ensure the API key remains server-side only and is not exposed in the client-side bundle.
+**Important:** Use `OPENAI_API_KEY` (without the `VITE_` prefix) to ensure the API key remains server-side only and is not exposed in the client-side bundle.
 
-#### For Netlify Deployment with AI Gateway
-
-This template works seamlessly with [Netlify AI Gateway](https://docs.netlify.com/build/ai-gateway/overview/), which automatically proxies your Anthropic API requests with built-in security, usage analytics, and rate limiting.
-
-**How it works:**
-1. Deploy to Netlify
-2. AI Gateway automatically handles all requests to `api.anthropic.com`
-3. No API key or additional configuration needed
-
-The template works out-of-the-box with Netlify AI Gateway when deployed.
-
-**Learn more:** [Netlify AI Gateway Documentation](https://docs.netlify.com/build/ai-gateway/overview/)
-
-#### Using Your Own Anthropic API Key in Production
-
-If you prefer to use your own Anthropic API key instead of Netlify AI Gateway:
+#### Using Your Own OpenAI API Key in Production
 
 1. Go to your Netlify site dashboard
 2. Navigate to **Site configuration > Environment variables**
 3. Add your API key:
    ```
-   ANTHROPIC_API_KEY=your_anthropic_api_key
+   OPENAI_API_KEY=your_openai_api_key
+   OPENAI_MODEL=gpt-5
    ```
 4. Redeploy your site
 
-The application will use your API key directly instead of routing through AI Gateway. Note that you'll lose the built-in analytics and rate limiting features that AI Gateway provides.
+The application will use your OpenAI API key directly on the server to call ChatGPT.
 
 ### Convex Configuration (Optional)
 
@@ -446,5 +432,5 @@ You can find out everything you need to know on how to use TanStack Store in the
 
 - Explore more about deploying with Netlify in the [Netlify documentation](https://docs.netlify.com/).
 - You can learn more about TanStack in the [TanStack documentation](https://tanstack.com).
-- Learn more about integrating AI with Anthropic's Claude API in the [Anthropic API documentation](https://console.anthropic.com/docs).
+- Learn more about integrating AI with ChatGPT in the [OpenAI API documentation](https://platform.openai.com/docs).
 - Learn about using Convex for database storage in the [Convex documentation](https://docs.convex.dev/).

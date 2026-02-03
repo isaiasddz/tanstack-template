@@ -1,5 +1,5 @@
 [template.environment]
-ANTHROPIC_API_KEY = "Add your Anthropic API key here"
+OPENAI_API_KEY = "Add your OpenAI API key here"
 
 [build]
 command = "npm run build"

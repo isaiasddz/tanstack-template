@@ -1,5 +1,4 @@
 import { createServerFn } from '@tanstack/react-start'
-import { Anthropic } from '@anthropic-ai/sdk'
 
 export interface Message {
   id: string
@@ -61,21 +60,14 @@ export const genAIResponse = createServerFn({ method: 'GET', response: 'raw' })
   .handler(async ({ data }) => {
     // Check for API key in environment variables
     // This should ONLY use server-side environment variables (no VITE_ prefix)
-    const apiKey = process.env.ANTHROPIC_API_KEY
+    const apiKey = process.env.OPENAI_API_KEY
+    const model = process.env.OPENAI_MODEL || 'gpt-5'
 
     if (!apiKey) {
       throw new Error(
-        'Missing API key: Please set ANTHROPIC_API_KEY in your environment variables or .env file.'
+        'Missing API key: Please set OPENAI_API_KEY in your environment variables or .env file.'
       )
     }
-
-    // Create Anthropic client with proper configuration
-    // Don't set baseURL - Netlify AI Gateway will intercept requests to api.anthropic.com automatically
-    const anthropic = new Anthropic({
-      apiKey,
-      // Add proper timeout to avoid connection issues
-      timeout: 30000 // 30 seconds timeout
-    })
 
     // Filter out error messages and empty messages
     const formattedMessages = data.messages
@@ -108,34 +100,110 @@ export const genAIResponse = createServerFn({ method: 'GET', response: 'raw' })
     })
 
     try {
-      const stream = await anthropic.messages.stream({
-        model: 'claude-sonnet-4-5-20250929',
-        max_tokens: 4096,
-        system: systemPrompt,
-        messages: formattedMessages,
+      const response = await fetch('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          instructions: systemPrompt,
+          input: formattedMessages,
+          stream: true,
+          max_output_tokens: 4096,
+        }),
       })
 
-      // Transform the Anthropic stream to match the expected client format
-      // The client reads chunks and expects each chunk to contain one complete JSON object
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(`OpenAI API error (${response.status}): ${errorText}`)
+      }
+
+      if (!response.body) {
+        throw new Error('OpenAI API returned an empty response body.')
+      }
+
+      // Transform the OpenAI SSE stream to the expected client NDJSON format
       const encoder = new TextEncoder()
+      const decoder = new TextDecoder()
+      const reader = response.body.getReader()
+      let buffer = ''
+
       const transformedStream = new ReadableStream({
         async start(controller) {
-          try {
-            for await (const event of stream) {
-              // Only send content_block_delta events with text
-              if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-                const chunk = {
-                  type: 'content_block_delta',
-                  delta: {
-                    type: 'text_delta',
-                    text: event.delta.text,
-                  },
-                }
-                // Encode each JSON object as a separate chunk
-                // This ensures the decoder can parse each chunk independently
-                controller.enqueue(encoder.encode(JSON.stringify(chunk) + '\n'))
+          const emitDelta = (text: string) => {
+            const chunk = {
+              type: 'content_block_delta',
+              delta: {
+                type: 'text_delta',
+                text,
+              },
+            }
+            controller.enqueue(encoder.encode(JSON.stringify(chunk) + '\n'))
+          }
+
+          const handleEvent = (payload: string) => {
+            if (!payload || payload === '[DONE]') {
+              return
+            }
+            let eventData: { type?: string; delta?: string; message?: string }
+            try {
+              eventData = JSON.parse(payload)
+            } catch (error) {
+              console.warn('Failed to parse OpenAI stream payload:', payload, error)
+              return
+            }
+
+            if (eventData.type === 'response.output_text.delta' && eventData.delta) {
+              emitDelta(eventData.delta)
+              return
+            }
+
+            if (eventData.type === 'response.refusal.delta' && eventData.delta) {
+              emitDelta(eventData.delta)
+              return
+            }
+
+            if (eventData.type === 'error') {
+              throw new Error(eventData.message || 'OpenAI streaming error')
+            }
+          }
+
+          const processChunk = (chunk: string) => {
+            const lines = chunk.split('\n')
+            let dataLines: string[] = []
+
+            for (const line of lines) {
+              if (line.startsWith('data:')) {
+                dataLines.push(line.replace(/^data:\s?/, ''))
               }
             }
+
+            if (dataLines.length > 0) {
+              handleEvent(dataLines.join('\n'))
+            }
+          }
+
+          try {
+            while (true) {
+              const { value, done } = await reader.read()
+              if (done) break
+              buffer += decoder.decode(value, { stream: true })
+
+              let separatorIndex = buffer.indexOf('\n\n')
+              while (separatorIndex !== -1) {
+                const chunk = buffer.slice(0, separatorIndex)
+                buffer = buffer.slice(separatorIndex + 2)
+                processChunk(chunk)
+                separatorIndex = buffer.indexOf('\n\n')
+              }
+            }
+
+            if (buffer.trim()) {
+              processChunk(buffer)
+            }
+
             controller.close()
           } catch (error) {
             console.error('Stream error:', error)
@@ -151,31 +219,34 @@ export const genAIResponse = createServerFn({ method: 'GET', response: 'raw' })
       })
     } catch (error) {
       console.error('Error in genAIResponse:', error)
-      
+
       // Error handling with specific messages
       let errorMessage = 'Failed to get AI response'
       let statusCode = 500
-      
+
       if (error instanceof Error) {
         if (error.message.includes('rate limit')) {
           errorMessage = 'Rate limit exceeded. Please try again in a moment.'
         } else if (error.message.includes('Connection error') || error.name === 'APIConnectionError') {
-          errorMessage = 'Connection to Anthropic API failed. Please check your internet connection and API key.'
+          errorMessage = 'Connection to OpenAI API failed. Please check your internet connection and API key.'
           statusCode = 503 // Service Unavailable
-        } else if (error.message.includes('authentication')) {
-          errorMessage = 'Authentication failed. Please check your Anthropic API key.'
+        } else if (error.message.includes('authentication') || error.message.includes('401')) {
+          errorMessage = 'Authentication failed. Please check your OpenAI API key.'
           statusCode = 401 // Unauthorized
         } else {
           errorMessage = error.message
         }
       }
-      
-      return new Response(JSON.stringify({ 
-        error: errorMessage,
-        details: error instanceof Error ? error.name : undefined
-      }), {
-        status: statusCode,
-        headers: { 'Content-Type': 'application/json' },
-      })
+
+      return new Response(
+        JSON.stringify({
+          error: errorMessage,
+          details: error instanceof Error ? error.name : undefined,
+        }),
+        {
+          status: statusCode,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
     }
   }) 
